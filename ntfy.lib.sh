@@ -135,7 +135,15 @@ md_escape() {
 # Leading dots go too, which is not fussiness: the charset alone leaves ".." whole,
 # and DELETE on <topic>/.. resolves to the topic root rather than to a message.
 # Stripping them empties that value, and retract() declines an empty id.
-ntfy_id_safe() { tr -cd 'A-Za-z0-9._-' <<<"$1" | sed 's/^\.*//'; }
+#
+# EVERY OTHER DOT BECOMES A DASH, and the result is cut at 64. ntfy accepts exactly
+# ^[-_A-Za-z0-9]{1,64}$ (sequenceIDRegex in its server.go) and answers anything else
+# with a 400 — it refuses the whole message, not just the id. This let dots through
+# until 2026-12-29, so every "Recovered" for a unit named <topic>.<job> was lost.
+ntfy_id_safe() {
+    local id; id="$(tr -cd 'A-Za-z0-9._-' <<<"$1" | sed 's/^\.*//; s/\./-/g')"
+    printf '%s' "${id:0:64}"
+}
 
 # notify <title> <body> [actions] [sequence-id]
 #

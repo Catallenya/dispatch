@@ -54,6 +54,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/ntfy.lib.sh"
 # shellcheck disable=SC2034  # read by notify() in ntfy.lib.sh
 NTFY_TOPIC="$topic"
 
+# notify() puts the id through ntfy_id_safe, which gives the same id the courier's
+# seq_id_for did — that match is what makes this replace the failure on the phone.
+#
 # The routed note is the courier's `[topic]` suffix for a job whose own topic nobody
 # subscribes to. It rides into title_state's mark slot so the recovery reads exactly
 # like the failure it replaces: "Sync: Failed [filmhouse]" -> "Sync: Recovered [filmhouse]".
@@ -65,7 +68,7 @@ routed="${routed# }"
 out="$(notify "$(title_state "$subject" Recovered "$routed")" \
     "$(body_fact "Failed $(TZ=Asia/Singapore date -d "@${since}" '+%a %-d %b, %H:%M')" \
                  "The next run succeeded")" \
-    "" "unit-$(tr -cd 'A-Za-z0-9._-' <<<"$unit" | sed 's/^\.*//')" 2>&1)"
+    "" "unit-${unit}" 2>&1)"
 if [[ -n "$out" ]] && ! ntfy_muted; then
     printf '%s\n' "$saved" > "$marker" 2>/dev/null || true
     echo "recovered.sh: the recovery for ${unit} was not delivered; will retry on the next successful run: ${out}" >&2

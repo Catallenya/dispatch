@@ -24,6 +24,16 @@ NTFY_URL="https://${TAILNET_DOMAIN}.${TAILNET_DNS_NAME}:${NTFY_REVERSE_PROXY_POR
 
 service_name="$1"
 
+# seq_id_for <unit> — the ntfy sequence id for a unit's alerts. ntfy accepts exactly
+# ^[-_A-Za-z0-9]{1,64}$ and refuses the WHOLE MESSAGE with a 400 otherwise, so dots
+# become dashes. They were kept from 2026-10-31 to 2026-12-29, and in that time no
+# failure of a unit named <topic>.<job> — nearly all of them — could be delivered.
+# recovered.sh reaches the same id through ntfy_id_safe; ntfy/tests/run.sh asserts it.
+seq_id_for() {
+    local id; id="unit-$(tr -cd 'A-Za-z0-9._-' <<<"$1" | sed 's/^\.*//; s/\./-/g')"
+    printf '%s' "${id:0:64}"
+}
+
 # --- the daily self-test (courier.selftest.service) --------------------------
 #
 # NOTHING ELSE WATCHES THIS SCRIPT, and on a healthy day nothing runs it: it is
@@ -43,6 +53,10 @@ service_name="$1"
 # Google's push relay. It still proves the publish was accepted, which is the
 # question.
 #
+# It carries a sequence id built from a DOTTED name by the same function a real alert
+# uses. Without one, this test stayed green for two months while ntfy refused the id
+# on every real alert.
+#
 # The ping URL is a SECRET for the same reason as the dead-man switch's: anyone
 # holding it could keep the check green while this path is dead.
 if [[ "$service_name" == "--selftest" ]]; then
@@ -57,6 +71,7 @@ if [[ "$service_name" == "--selftest" ]]; then
     fi
     curl -fsS --max-time 15 -o /dev/null \
          -H "Title: Courier: Tested" -H "Cache: no" -H "Firebase: no" \
+         -H "X-Sequence-ID: $(seq_id_for courier.selftest)" \
          --data-raw "Daily courier self-test. Nothing is subscribed to this topic." \
          "${NTFY_URL}/courier-canary"
     curl -fsS --max-time 15 --retry 2 --retry-delay 5 -o /dev/null "$HEALTHCHECKS_COURIER_PING_URL"
@@ -285,7 +300,10 @@ fi
 # failure did, routed note and all. Written by hand rather than through fault_open()
 # for the reason at the top of this file. A marker that cannot be written costs the
 # recovery message, never this alert.
-seq_id="unit-$(tr -cd 'A-Za-z0-9._-' <<<"$service_name" | sed 's/^\.*//')"
+seq_id="$(seq_id_for "$service_name")"
+# The marker's FILENAME keeps the dots: it is never sent to ntfy, and recovered.sh
+# looks it up by the unit's own name.
+marker_name="unit-$(tr -cd 'A-Za-z0-9._-' <<<"$service_name" | sed 's/^\.*//')"
 # A muted run with no NTFY_FAULT_DIR seam touches no marker, so the suites can drive
 # the real courier without leaving a live one behind.
 fault_dir="${NTFY_FAULT_DIR:-}"
@@ -294,11 +312,11 @@ if [[ "$outcome" == "Failed" && -n "$fault_dir" ]]; then
     # Keep the FIRST failure's time across repeats, so the recovery says when the
     # trouble started rather than when it last happened.
     since=""
-    { read -r since; } 2>/dev/null < "${fault_dir}/${seq_id}" || true
+    { read -r since; } 2>/dev/null < "${fault_dir}/${marker_name}" || true
     [[ "$since" =~ ^[0-9]+$ ]] || since="$(date +%s)"
     { mkdir -p "$fault_dir" &&
       printf '%s\n%s\n%s\n%s\n' "$since" "$topic" "$job_type" "$routed_note" \
-          > "${fault_dir}/${seq_id}"; } 2>/dev/null || true
+          > "${fault_dir}/${marker_name}"; } 2>/dev/null || true
 fi
 
 

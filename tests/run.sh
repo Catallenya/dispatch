@@ -59,6 +59,13 @@ is "keeps a uuid"        "$(ntfy_id_safe '8f3a91c2-0000-4aaa-bbbb-ccccdddd')" '8
 is "drops a slash"       "$(ntfy_id_safe 'a/b')"   'ab'
 is "bare traversal empties" "$(ntfy_id_safe '..')" ''
 is "leading dots go"     "$(ntfy_id_safe '..x')"   'x'
+# ntfy REFUSES the whole message (HTTP 400) for an id outside this pattern. Copied from
+# sequenceIDRegex in ntfy's server.go; the daily self-test is what notices if it moves.
+NTFY_ID_RE='^[-_A-Za-z0-9]{1,64}$'
+is "a dot becomes a dash" "$(ntfy_id_safe 'unit-restic.backup')" 'unit-restic-backup'
+long="$(ntfy_id_safe "$(printf 'x.%.0s' {1..60})")"
+[[ "$long" =~ $NTFY_ID_RE ]] && ok "an over-long id is cut to one ntfy accepts" \
+    || bad "an over-long id is cut to one ntfy accepts" "$NTFY_ID_RE" "$long"
 
 # ------------------------------------------------------------------- the shape
 echo "paused_title"
@@ -525,6 +532,53 @@ echo "  the daily self-test"
 out="$(HEALTHCHECKS_COURIER_PING_URL=https://hc.invalid/x courier --selftest)"
 has "publishes to the unsubscribed canary topic" "$out" "self-test -> courier-canary"
 hasnt "and is never a job alert" "$out" "Failed"
+
+# THE REAL PUBLISH, against a stand-in for ntfy. Every case above stops at NTFY_DISABLE,
+# just before the wire, which is why a header ntfy refuses went unseen for two months.
+# This curl applies ntfy's own id rule: 22 for a bad id, as curl -f exits on a 400.
+echo "  what goes on the wire is what ntfy accepts"
+cat > "${CT}/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+id=""; prev=""
+for a in "$@"; do
+    [[ "$prev" == "-H" && "$a" == "X-Sequence-ID: "* ]] && id="${a#X-Sequence-ID: }"
+    prev="$a"
+done
+echo "id=${id} url=${*: -1}" >> "$CURL_LOG"
+[[ -z "$id" || "$id" =~ ^[-_A-Za-z0-9]{1,64}$ ]] || { echo "curl: (22) 400" >&2; exit 22; }
+STUB
+chmod +x "${CT}/bin/curl"
+CURL_LOG="${CT}/curl.log"
+wire() {  # runs "$@" UNMUTED with the fake curl first on PATH
+    : > "$CURL_LOG"
+    PATH="${CT}/bin:$PATH" CURL_LOG="$CURL_LOG" NTFY_DISABLE="" NTFY_FAULT_DIR="$FD" "$@" 2>&1
+    echo "rc=$?"
+}
+# Unmuted, so prove the fake is the curl that runs before running anything real.
+if [[ "$(PATH="${CT}/bin:$PATH" bash -c 'command -v curl')" == "${CT}/bin/curl" ]]; then
+    rm -rf "$FD"
+    # Every unit in the repo, not one sample: the names are the input that broke this.
+    while read -r u; do
+        u="${u##*/}"; u="${u%.service}"; [[ "$u" == *@ ]] && u="${u}x"
+        out="$(MONITOR_SERVICE_RESULT=exit-code wire bash "${SELF_DIR}/../system-ntfy.sh" "$u")"
+        has "a failure of ${u} is accepted" "$out" "rc=0"
+    done < <(git -C "${SELF_DIR}/../.." ls-files '*.service')
+
+    rm -rf "$FD"
+    MONITOR_SERVICE_RESULT=exit-code wire bash "${SELF_DIR}/../system-ntfy.sh" restic.backup >/dev/null
+    sent="$(grep -o 'id=[^ ]*' "$CURL_LOG")"
+    is "the failure carries the unit's id" "$sent" "id=unit-restic-backup"
+    out="$(wire bash "${SELF_DIR}/../recovered.sh" restic.backup)"
+    is "the recovery is delivered" "$out" "rc=0"
+    is "on the SAME id, so it replaces the failure" "$(grep -o 'id=[^ ]*' "$CURL_LOG")" "$sent"
+    [[ ! -e "${FD}/unit-restic.backup" ]] && ok "and the marker is gone" || bad "and the marker is gone" "absent" "present"
+
+    out="$(HEALTHCHECKS_COURIER_PING_URL=https://hc.invalid/x wire bash "${SELF_DIR}/../system-ntfy.sh" --selftest)"
+    has "the self-test is accepted" "$out" "rc=0"
+    has "and sends an id built from a dotted name" "$(cat "$CURL_LOG")" "id=unit-courier-selftest"
+else
+    bad "the fake curl is first on PATH" "${CT}/bin/curl" "something else"
+fi
 
 # ======================================================== fault lifecycle
 # fault_open / fault_close (ntfy.lib.sh): a repeating fault that clears on its own

@@ -412,6 +412,13 @@ The same rule for **any job the courier reports**: a failure goes out under
 `ExecStartPost=` after every successful run — publishes `<Job>: Recovered` over it. No job
 carries a line of its own for this.
 
+**A sequence id is letters, digits, `-` and `_`, at most 64.** ntfy answers anything else
+with a 400 and refuses the whole message. Unit names have dots, so the id sent is
+`unit-restic-backup` while the marker file keeps the unit's own name,
+`unit-restic.backup`. The dots were sent as they are from 2026-10-31 to 2026-12-29, and
+two failure alerts and one recovery were lost before the watchdog found the failed
+courier units.
+
 **Known limit, accepted (2026-10-31 audit): "Recovered" means the next run SUCCEEDED, not
 that it re-tested what failed.** For most jobs those are the same thing. For a poller that
 often has nothing to do — `liquidroom.triage` every five minutes, pigeonhole's 03:00
@@ -521,7 +528,7 @@ service that exemplifies it.
 | 10 | Name the watch only at exactly one | changedetection | two or more and the title becomes a list; `Watches: 3 Findings` is the honest summary |
 | 11 | Three faults are **digests**, so their state is caller-built text | disk, changedetection, watchdog | disk covers root *and* zpool; changedetection covers N problems of mixed types; the watchdog covers N mixed findings. The gate checks the shape, not the content |
 | 12 | `system-ntfy.sh` is **exempt** from the constructors | courier | it is the alarm of last resort and must depend on as little as possible, including on another file in this repo being intact. It matches the grammar by hand; the gate checks it by pattern |
-| 13 | The courier is watched by its **own dead man's switch**, off the phone | ntfy | Until 2026-10-31 restic's daily `Backup: Succeeded` was the only proof the courier still worked — a notification every morning that said nothing. `courier.selftest.timer` (08:30 SGT) now makes the courier publish to the unsubscribed `courier-canary` topic over the real alert path and ping a healthchecks.io check only if ntfy accepted it; healthchecks.io alarms when the ping stops. A broken self-test fails loud the same way, which is where the "who watches the watcher" chain ends. The ping URL (`HEALTHCHECKS_COURIER_PING_URL`) is a secret in `.env` |
+| 13 | The courier is watched by its **own dead man's switch**, off the phone | ntfy | Until 2026-10-31 restic's daily `Backup: Succeeded` was the only proof the courier still worked — a notification every morning that said nothing. `courier.selftest.timer` (08:30 SGT) now makes the courier publish to the unsubscribed `courier-canary` topic over the real alert path and ping a healthchecks.io check only if ntfy accepted it, with a sequence id made from a dotted name because that is what broke unseen until 2026-12-29; healthchecks.io alarms when the ping stops. A broken self-test fails loud the same way, which is where the "who watches the watcher" chain ends. The ping URL (`HEALTHCHECKS_COURIER_PING_URL`) is a secret in `.env` |
 | 14 | Every restic job is failure-only **by design** | restic | silence is the healthy state, and `install.sh` mechanically refuses `OnSuccess=` on every class |
 | 15 | Boot reports failure only | host | dropped from success on 2026-08-20. Accepted consequence: after a power cut, silence no longer distinguishes *recovered* from *still dark*, and this box does not auto-restore on AC return |
 | 16 | **The courier's body is the job's own words** | `system-ntfy.sh` | one body serves every job failure and all three scheduled restic successes, and `systemctl status` spent ~18 lines on boilerplate before reaching anything a person wants. Scoped to `_SYSTEMD_INVOCATION_ID` so it cannot bleed across runs — `restic.staleness` prints one line a day, so a failure used to arrive under five previous days of "within the 48h limit" — and to `_TRANSPORT=stdout` so systemd's own Starting/Finished lines cannot fill the budget, which is what happened to `disk`, a job that prints nothing when healthy |
