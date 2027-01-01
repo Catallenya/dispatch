@@ -531,7 +531,7 @@ service that exemplifies it.
 | 13 | The courier is watched by its **own dead man's switch**, off the phone | ntfy | Until 2026-10-31 restic's daily `Backup: Succeeded` was the only proof the courier still worked — a notification every morning that said nothing. `courier.selftest.timer` (08:30 SGT) now makes the courier publish to the unsubscribed `courier-canary` topic over the real alert path and ping a healthchecks.io check only if ntfy accepted it, with a sequence id made from a dotted name because that is what broke unseen until 2026-12-29; healthchecks.io alarms when the ping stops. A broken self-test fails loud the same way, which is where the "who watches the watcher" chain ends. The ping URL (`HEALTHCHECKS_COURIER_PING_URL`) is a secret in `.env` |
 | 14 | Every restic job is failure-only **by design** | restic | silence is the healthy state, and `install.sh` mechanically refuses `OnSuccess=` on every class |
 | 15 | Boot reports failure only | host | dropped from success on 2026-08-20. Accepted consequence: after a power cut, silence no longer distinguishes *recovered* from *still dark*, and this box does not auto-restore on AC return |
-| 16 | **The courier's body is the job's own words** | `system-ntfy.sh` | one body serves every job failure and all three scheduled restic successes, and `systemctl status` spent ~18 lines on boilerplate before reaching anything a person wants. Scoped to `_SYSTEMD_INVOCATION_ID` so it cannot bleed across runs — `restic.staleness` prints one line a day, so a failure used to arrive under five previous days of "within the 48h limit" — and to `_TRANSPORT=stdout` so systemd's own Starting/Finished lines cannot fill the budget, which is what happened to `disk`, a job that prints nothing when healthy |
+| 16 | **The courier's body is the job's own words** | `system-ntfy.sh` | one body serves every job failure and all three scheduled restic successes, and `systemctl status` spent ~18 lines on boilerplate before reaching anything a person wants. Scoped to `_SYSTEMD_INVOCATION_ID` so it cannot bleed across runs — `restic.staleness` prints one line a day, so a failure used to arrive under five previous days of "within the 48h limit" — and to `_TRANSPORT=stdout` so systemd's own Starting/Finished lines cannot fill the budget, which is what happened to `disk`, a job that prints nothing when healthy. **A job that knows why it failed prints the body itself**, on lines starting `ALERT:`, and the courier sends those instead of the tail (2027-01-01, the restic jobs) |
 | 17 | **`catallenya.service` cancels its inherited `OnFailure=`** | host | see the self-alerting rule below |
 
 ---
@@ -649,6 +649,19 @@ stdout (§ 8). This one adds the parsed counts instead, which the courier cannot
 
 A success is silent (nuance 14). The recovery replaces the failure in place — see § 4,
 the fault lifecycle — and every other job the courier reports behaves the same way.
+
+A failed backup, forget or check says why, then when it runs again:
+
+```
+Backup: Failed
+
+• Backup storage was busy with another job for 30m
+
+It will try again tonight.
+```
+
+Any other failure puts restic's own `Fatal:` line in the fact. The text is built in
+`restic/restic.lib.sh` and reaches the courier as `ALERT:` lines (nuance 16).
 
 All carry `RandomizedDelaySec=3600`, hence the one-hour windows.
 

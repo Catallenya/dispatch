@@ -268,6 +268,13 @@ inv="${MONITOR_INVOCATION_ID:-}"
 [[ -n "$inv" ]] || inv=$(systemctl show "${service_name}.service" -p InvocationID --value 2>/dev/null)
 message=""
 if [[ -n "$inv" ]]; then
+    # A job that knows why it failed says so on lines starting `ALERT:`, and those
+    # lines ARE the message (2027-01-01; the restic jobs, via restic.lib.sh). Without
+    # them the tail below leads with whatever the job did last before it broke.
+    message=$(journalctl "_SYSTEMD_INVOCATION_ID=${inv}" _TRANSPORT=stdout \
+                  --no-pager -o cat 2>/dev/null | sed -n 's/^ALERT: \{0,1\}//p' || true)
+fi
+if [[ -n "$inv" && -z "${message//[[:space:]]/}" ]]; then
     # THIS RUN ONLY, and only what the job PRINTED.
     #
     # _SYSTEMD_INVOCATION_ID scopes it to the invocation that just ended. Without it,

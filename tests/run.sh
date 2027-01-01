@@ -469,6 +469,7 @@ esac
 STUB
 cat > "${CT}/bin/journalctl" <<'STUB'
 #!/usr/bin/env bash
+[[ -n "${STUB_JOURNAL:-}" ]] && { cat "$STUB_JOURNAL"; exit 0; }
 echo "journal line for ${*: -1}"
 STUB
 chmod +x "${CT}/bin/systemctl" "${CT}/bin/journalctl"
@@ -545,6 +546,8 @@ for a in "$@"; do
     prev="$a"
 done
 echo "id=${id} url=${*: -1}" >> "$CURL_LOG"
+prev=""
+for a in "$@"; do [[ "$prev" == "--data-raw" ]] && printf '%s' "$a" > "${CURL_LOG}.body"; prev="$a"; done
 [[ -z "$id" || "$id" =~ ^[-_A-Za-z0-9]{1,64}$ ]] || { echo "curl: (22) 400" >&2; exit 22; }
 STUB
 chmod +x "${CT}/bin/curl"
@@ -572,6 +575,39 @@ if [[ "$(PATH="${CT}/bin:$PATH" bash -c 'command -v curl')" == "${CT}/bin/curl" 
     is "the recovery is delivered" "$out" "rc=0"
     is "on the SAME id, so it replaces the failure" "$(grep -o 'id=[^ ]*' "$CURL_LOG")" "$sent"
     [[ ! -e "${FD}/unit-restic.backup" ]] && ok "and the marker is gone" || bad "and the marker is gone" "absent" "present"
+
+    echo "  a job that says why it failed is quoted, and nothing else is"
+    jl="${CT}/journal"
+    sent_body() {  # runs the courier over $jl, prints the body that went out
+        STUB_JOURNAL="$jl" MONITOR_SERVICE_RESULT=exit-code \
+            wire bash "${SELF_DIR}/../system-ntfy.sh" restic.backup >/dev/null
+        cat "${CURL_LOG}.body"
+    }
+    # The REAL restic_run with a fake restic, so the two halves are tested together.
+    # restic.backup.sh's own noise goes first, exactly as on 2027-01-01.
+    restic_fails() {  # $1 rc, $2 restic's output, $3 next try
+        { echo "Jellyfin SQLite backup complete."; echo "Exclude targets: /x"
+          bash -c 'set -euo pipefail; . "$1"; RESTIC_NEXT_TRY="$4"
+                   restic() { printf "%s\n" "$RS_OUT"; return "$RS_RC"; }
+                   RS_RC="$2" RS_OUT="$3"; restic_run "$(mktemp -p "$5")" backup; echo "REACHED THE RECEIPT"' \
+              _ "${SELF_DIR}/../../restic/restic.lib.sh" "$1" "$2" "$3" "$CT"; echo "rc=$?"; } > "$jl" 2>&1
+    }
+    restic_fails 11 $'repo already locked, waiting up to 30m0s for the lock\nunable to create lock in backend\nthe `unlock` command can be used to remove stale locks' "It will try again tonight."
+    is "a busy repository, in plain words" "$(sent_body)" \
+       $'• Backup storage was busy with another job for 30m\n\nIt will try again tonight.'
+    has   "restic's exit code survives"      "$(cat "$jl")" "rc=11"
+    hasnt "and the script stops there"       "$(cat "$jl")" "REACHED"
+    has   "restic's words stay in the journal" "$(cat "$jl")" "unable to create lock"
+    restic_fails 1 $'open repository\nFatal: unable to open repository: timed out\ncleaning up' "It will try again tonight."
+    is "any other failure quotes restic's verdict" "$(sent_body)" \
+       $'• Fatal: unable to open repository: timed out\n\nIt will try again tonight.'
+    restic_fails 3 $'open repository\nsome files could not be read\n' ""
+    is "no verdict: its last line, and no promise without a schedule" "$(sent_body)" \
+       "• some files could not be read"
+    restic_fails 1 "" ""
+    is "a silent failure still says something" "$(sent_body)" "• restic stopped with code 1 and said nothing"
+    printf 'step one\nboom\n' > "$jl"
+    is "a job with no ALERT lines still sends its own words" "$(sent_body)" $'step one\nboom'
 
     out="$(HEALTHCHECKS_COURIER_PING_URL=https://hc.invalid/x wire bash "${SELF_DIR}/../system-ntfy.sh" --selftest)"
     has "the self-test is accepted" "$out" "rc=0"
